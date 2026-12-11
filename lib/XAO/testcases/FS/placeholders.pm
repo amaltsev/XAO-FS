@@ -389,6 +389,86 @@ sub test_list_placeholder {
 # Checking that it is impossible to create more then one list for the
 # same class.
 
+###############################################################################
+
+# Unique indexes on connected tables must be built on the actual
+# connector field, not on a hard-coded 'parent_unique_id'.
+#
+sub test_unique_custom_connector {
+    my $self=shift;
+
+    my $odb=$self->get_odb();
+
+    my $c1=$odb->fetch('/Customers/c1');
+
+    $c1->add_placeholder(
+        name        => 'Orders',
+        type        => 'list',
+        class       => 'Data::Order',
+        key         => 'order_id',
+        connector   => 'cust_uid',
+    );
+
+    my $order=$c1->get('Orders')->get_new;
+
+    my %fields=(
+        uint    => { type => 'integer', minvalue => 0, unique => 1 },
+        ureal   => { type => 'real', unique => 1 },
+        utext   => { type => 'text', maxlength => 20, unique => 1 },
+        itext   => { type => 'text', maxlength => 20, index => 1 },
+    );
+
+    foreach my $name (sort keys %fields) {
+        $order->add_placeholder(name => $name, %{$fields{$name}});
+    }
+
+    my $table=$order->_class_description->{'table'};
+    my $indexes=$self->get_table_indexes($table);
+
+    foreach my $name (qw(uint ureal utext)) {
+        my $idata=$indexes->{"fsu__${name}_"};
+        $self->assert($idata && $idata->{'unique'} && $idata->{'columns'} eq "cust_uid_,${name}_",
+                      "Expected a unique index fsu__${name}_ on (cust_uid_,${name}_), got ".
+                      ($idata ? "($idata->{'columns'})" : 'none'));
+    }
+
+    $self->assert($indexes->{'fsi__itext_'} && !$indexes->{'fsi__itext_'}->{'unique'},
+                  "Expected a non-unique fsi__itext_ index");
+
+    # Same values in different containers are fine, in the same
+    # container they are not.
+    #
+    my $c2=$odb->fetch('/Customers/c2');
+    $order->put(uint => 1, ureal => 1.5, utext => 'A', itext => 'X');
+    $c1->get('Orders')->put(o1 => $order);
+    $c2->get('Orders')->put(o1 => $order);
+
+    my $stored=1;
+    try {
+        $c1->get('Orders')->put(o2 => $order);
+    } otherwise {
+        $stored=0;
+    };
+    $self->assert(!$stored,
+                  "Succeeded storing a duplicate unique value in the same container");
+
+    # Reloading with a consistency check and dropping must work too.
+    #
+    $odb=$self->reconnect;
+
+    my $o1=$odb->fetch('/Customers/c1/Orders/o1');
+    foreach my $name (sort keys %fields) {
+        $o1->drop_placeholder($name);
+    }
+
+    $indexes=$self->get_table_indexes($table);
+    my @left=grep { /^fs[iu]__/ } keys %$indexes;
+    $self->assert(!@left,
+                  "Expected no field indexes after dropping, got (@left)");
+}
+
+###############################################################################
+
 sub test_multiple_same_class {
     my $self=shift;
 

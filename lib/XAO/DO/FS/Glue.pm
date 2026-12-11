@@ -2378,6 +2378,22 @@ sub _consistency_checked($) {
     return $self->_driver->consistency_checked;
 }
 
+# Returns the name of the field connecting objects of the current class
+# to their containers, or undef for classes stored directly in lists on
+# FS::Global (these have no connector field).
+#
+sub _connector_field ($) {
+    my $self=shift;
+
+    my $fields=$self->_class_description->{'fields'};
+
+    foreach my $name (keys %$fields) {
+        return $name if $fields->{$name}->{'type'} eq 'connector';
+    }
+
+    return undef;
+}
+
 # Adds new data field to the hash object.
 #
 sub _add_data_placeholder ($%) {
@@ -2398,10 +2414,9 @@ sub _add_data_placeholder ($%) {
     undef $args;
 
     # Checking if this is a hash in a list stored in some other hash
-    # other then Global.
+    # other then Global -- such tables have a connector field.
     #
-    my $upper_class=$self->upper_class;
-    my $connected=(!$upper_class || $upper_class eq 'FS::Global') ? 0 : 1;
+    my $connector_field=$self->_connector_field;
 
     # Checking or setting the default value.
     #
@@ -2427,7 +2442,7 @@ sub _add_data_placeholder ($%) {
             throw $self "- default text for '$name' is longer than maxlength ($fdesc{'maxlength'})";
 
         $driver->add_field_text($table,$name,$fdesc{'index'},$fdesc{'unique'},
-                                $fdesc{'maxlength'},$fdesc{'default'},$fdesc{'charset'},$connected);
+                                $fdesc{'maxlength'},$fdesc{'default'},$fdesc{'charset'},$connector_field);
     }
     elsif ($type eq 'blob') {
         my $maxlength=$fdesc{'maxlength'} ||
@@ -2440,7 +2455,7 @@ sub _add_data_placeholder ($%) {
             throw $self "- default blob for '$name' is longer than maxlength ($maxlength)";
 
         $driver->add_field_text($table,$name,$fdesc{'index'},$fdesc{'unique'},
-                                $maxlength,$fdesc{'default'},'binary',$connected);
+                                $maxlength,$fdesc{'default'},'binary',$connector_field);
     }
     elsif ($type eq 'integer') {
         $fdesc{'minvalue'}//=-0x80000000;
@@ -2451,7 +2466,7 @@ sub _add_data_placeholder ($%) {
             throw $self "- minvalue $fdesc{'minvalue'} is above maxvalue $fdesc{'maxvalue'} for '$name'";
 
         $driver->add_field_integer($table, $name, $fdesc{'index'}, $fdesc{'unique'},
-                                   $fdesc{'minvalue'}, $fdesc{'maxvalue'}, $fdesc{'default'}, $connected, \%fdesc);
+                                   $fdesc{'minvalue'}, $fdesc{'maxvalue'}, $fdesc{'default'}, $connector_field, \%fdesc);
     }
     elsif ($type eq 'real') {
         $fdesc{'minvalue'}+=0 if defined($fdesc{'minvalue'});
@@ -2461,7 +2476,7 @@ sub _add_data_placeholder ($%) {
             throw $self "- minvalue $fdesc{'minvalue'} is above maxvalue $fdesc{'maxvalue'} for $name";
 
         $driver->add_field_real($table,$name,$fdesc{'index'},$fdesc{'unique'},
-                                $fdesc{'minvalue'},$fdesc{'maxvalue'},$fdesc{'scale'},$fdesc{'default'},$connected);
+                                $fdesc{'minvalue'},$fdesc{'maxvalue'},$fdesc{'scale'},$fdesc{'default'},$connector_field);
     }
     else {
         $self->throw("- unknown type '$type'");
@@ -2625,12 +2640,11 @@ sub _drop_data_placeholder ($$) {
     # If that field was marked as 'unique' or 'index' then we need to
     # drop index as well.
     #
-    my $upper_class=$self->upper_class;
-    my $connected=(!$upper_class || $upper_class eq 'FS::Global') ? 0 : 1;
+    my $connector_field=$self->_connector_field;
     my $index=$desc->{'fields'}->{$name}->{'index'};
     my $unique=$desc->{'fields'}->{$name}->{'unique'};
 
-    $driver->drop_field($table,$name,$index,$unique,$connected);
+    $driver->drop_field($table,$name,$index,$unique,$connector_field);
 
     delete $desc->{'fields'}->{$name};
 }
