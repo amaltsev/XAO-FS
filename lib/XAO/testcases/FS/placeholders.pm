@@ -445,6 +445,10 @@ sub test_unique_custom_connector {
 
     my $stored=1;
     try {
+        # The SQL error is expected, keeping DBI's warning about it out
+        # of the test output.
+        #
+        local $SIG{'__WARN__'}=sub { warn @_ unless $_[0] =~ /Duplicate entry/ };
         $c1->get('Orders')->put(o2 => $order);
     } otherwise {
         $stored=0;
@@ -754,7 +758,7 @@ sub test_build_structure_index_errors {
 
     $error=$try_build->($order,{ odup => { type => 'integer', unique => 1, _force => 1 } });
     $self->assert(!defined $error,
-                  "Expected 'odup' to become unique, got $error");
+                  "Expected 'odup' to become unique, got ".($error // 'no error'));
 
     # Physical indexes not matching the meta-data, as if an earlier
     # change was interrupted after altering the table.
@@ -768,7 +772,7 @@ sub test_build_structure_index_errors {
         pre     => { type => 'integer', index => 1, _force => 1 },
     });
     $self->assert(!defined $error,
-                  "Expected recovery from mismatched indexes, got $error");
+                  "Expected recovery from mismatched indexes, got ".($error // 'no error'));
 
     my $indexes=$self->get_table_indexes($table);
     $self->assert(!$indexes->{'fsi__gone_'},
