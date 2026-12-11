@@ -562,6 +562,149 @@ sub minmax_change_execute ($$) {
 
 ###############################################################################
 
+=item index_duplicates ($$;$)
+
+Returns a reference to an array of up to five values of the given field
+that occur more than once, making it impossible to build a unique index
+on it. With a connector field name the values only count as duplicates
+within the same container.
+
+=cut
+
+sub index_duplicates ($$$;$) {
+    my ($self,$table,$name,$connector_field)=@_;
+
+    my $fname=$self->mangle_field_name($name);
+
+    my $group=$connector_field ? $self->mangle_field_name($connector_field).",$fname" : $fname;
+
+    my $cn=$self->connector;
+    my $qr=$cn->sql_execute("SELECT $fname FROM $table GROUP BY $group HAVING COUNT(*)>1 LIMIT 5");
+
+    return $cn->sql_first_column($qr);
+}
+
+###############################################################################
+
+=item index_change_prepare ($;$)
+
+Prepares an internal structure for a later one-shot modification of
+indexes in a table. The connector field name must be given for tables
+holding elements deeper into the tree than the top level.
+
+=cut
+
+sub index_change_prepare ($$;$) {
+    my ($self,$table,$connector_field)=@_;
+
+    $table || throw $self "- no 'table' given";
+
+    # Indexes that physically exist. They may not match the meta-data
+    # if an earlier change was interrupted between altering the table
+    # and updating Global_Fields.
+    #
+    my $cn=$self->connector;
+    my $qr=$cn->sql_execute("SHOW INDEX FROM $table");
+    my %existing;
+    while(my $row=$cn->sql_fetch_row($qr)) {
+        $existing{$row->[2]}=1;     # Key_name
+    }
+    $cn->sql_finish($qr);
+
+    return {
+        table           => $table,
+        connector_field => $connector_field,
+        existing        => \%existing,
+        clauses         => [ ],
+    };
+}
+
+###############################################################################
+
+=item index_change_field ($$$$)
+
+Adds a field to the list of things to alter on index_change_execute().
+Old and new states are given as hash references with 'index' and
+'unique' flags.
+
+=cut
+
+sub index_change_field ($$$$$) {
+    my ($self,$csh,$name,$old,$new)=@_;
+
+    my $old_def=$self->_field_index_definition($csh,$name,$old);
+    my $new_def=$self->_field_index_definition($csh,$name,$new);
+
+    my $existing=$csh->{'existing'};
+    my $clauses=$csh->{'clauses'};
+
+    # Dropping the old index and anything occupying the new index name,
+    # whatever the meta-data says.
+    #
+    foreach my $iname (grep { defined } ($old_def->{'name'},$new_def->{'name'})) {
+        next unless $existing->{$iname};
+        push(@$clauses,"DROP INDEX $iname");
+        delete $existing->{$iname};
+    }
+
+    push(@$clauses,"ADD $new_def->{'sql'}") if $new_def->{'sql'};
+}
+
+###############################################################################
+
+sub _field_index_definition ($$$$) {
+    my ($self,$csh,$name,$state)=@_;
+
+    return { } unless $state->{'index'} || $state->{'unique'};
+
+    my $fname=$self->mangle_field_name($name);
+
+    my $connector_field=$csh->{'connector_field'};
+
+    if($state->{'unique'} && $connector_field) {
+        my $cname=$self->mangle_field_name($connector_field);
+        return {
+            name    => "fsu__$fname",
+            sql     => "UNIQUE INDEX fsu__$fname ($cname,$fname)",
+        };
+    }
+    else {
+        return {
+            name    => "fsi__$fname",
+            sql     => ($state->{'unique'} ? 'UNIQUE ' : '')."INDEX fsi__$fname ($fname)",
+        };
+    }
+}
+
+###############################################################################
+
+=item index_change_execute ($)
+
+Executes actual SQL collected from index_change_field(). Returns the SQL
+executed or undef if there was nothing to change.
+
+=cut
+
+sub index_change_execute ($$) {
+    my ($self,$csh)=@_;
+
+    if($self->tr_loc_active || $self->tr_ext_active) {
+        throw $self "- modifying structure in transaction scope is not supported";
+    }
+
+    my $clauses=$csh->{'clauses'};
+
+    return undef unless @$clauses;
+
+    my $sql="ALTER TABLE $csh->{'table'} ".join(', ',@$clauses);
+
+    $self->connector->sql_do($sql);
+
+    return $sql;
+}
+
+###############################################################################
+
 =item consistency_checked
 
 Returns true if load_structure() was asked to and performed meta-data

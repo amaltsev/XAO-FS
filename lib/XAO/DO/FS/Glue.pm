@@ -997,6 +997,86 @@ sub _default_change ($%) {
 
 ###############################################################################
 
+=item _index_change (%)
+
+Adds, drops or changes indexes on the given fields both in memory
+structures AND in the database tables. Values are hash references with
+the new 'index' and 'unique' flags.
+
+=cut
+
+sub _index_change ($%) {
+    my $self=shift;
+    my $flist=get_args(\@_);
+
+    my $desc=$self->_class_description;
+    my $table=$desc->{'table'};
+
+    my $connector_field=$self->_connector_field;
+
+    my $driver=$self->_driver;
+
+    # Checking for duplicates before altering anything, MySQL would
+    # otherwise fail on the whole ALTER TABLE with a less clear message.
+    #
+    foreach my $name (sort keys %$flist) {
+        my $fdesc=$desc->{'fields'}->{$name} || throw $self "- something went wrong";
+
+        next unless $flist->{$name}->{'unique'};
+        next if $fdesc->{'unique'};
+
+        my $dups=$driver->index_duplicates($table,$name,$connector_field);
+
+        !@$dups ||
+            throw $self "- can't make '$name' unique, there are duplicate values".
+                        ($connector_field ? " within the same container" : "").
+                        " ('".join("', '",@$dups)."')";
+    }
+
+    my $csh=$driver->index_change_prepare($table,$connector_field);
+
+    my $kind=sub { $_[0]->{'unique'} ? 'unique' : ($_[0]->{'index'} ? 'index' : 'none') };
+
+    foreach my $name (sort keys %$flist) {
+        my $fdesc=$desc->{'fields'}->{$name};
+
+        my $old={
+            index   => ($fdesc->{'index'} || $fdesc->{'unique'}) ? 1 : 0,
+            unique  => $fdesc->{'unique'} ? 1 : 0,
+        };
+
+        my $new=$flist->{$name};
+
+        dprint "...field '$name', changing index from '",$kind->($old),"' to '",$kind->($new),"'";
+
+        $driver->index_change_field($csh,$name,$old,$new);
+    }
+
+    dprint "....preparing to execute, LAST CHANCE TO ABORT";
+    sleep 3;
+    dprint ".....executing";
+
+    my $sql=$driver->index_change_execute($csh);
+
+    dprint "....SQL: ",($sql // 'nothing to change in the table');
+
+    foreach my $name (keys %$flist) {
+        my $fdesc=$desc->{'fields'}->{$name};
+
+        $fdesc->{'index'}=$flist->{$name}->{'index'} ? 1 : 0;
+        $fdesc->{'unique'}=$flist->{$name}->{'unique'} ? 1 : 0;
+
+        my $uid=$driver->unique_id('Global_Fields','field_name',$name,'table_name',$table);
+        $driver->update_fields('Global_Fields',$uid,{
+            index => $fdesc->{'unique'} ? 2 : ($fdesc->{'index'} ? 1 : 0),
+        });
+    }
+
+    dprint "...done";
+}
+
+###############################################################################
+
 =item _class_description ()
 
 Returns hash reference describing fields of the class name given.
@@ -2417,6 +2497,12 @@ sub _add_data_placeholder ($%) {
     # other then Global -- such tables have a connector field.
     #
     my $connector_field=$self->_connector_field;
+
+    # Index flags in the same form load_structure() gives them, unique
+    # implies index.
+    #
+    $fdesc{'unique'}=$fdesc{'unique'} ? 1 : 0;
+    $fdesc{'index'}=($fdesc{'index'} || $fdesc{'unique'}) ? 1 : 0;
 
     # Checking or setting the default value.
     #
